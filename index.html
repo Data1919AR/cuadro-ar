@@ -23,12 +23,44 @@
   #hint { position: fixed; z-index: 10; left: 0; right: 0; bottom: max(24px, env(safe-area-inset-bottom));
     text-align: center; padding: 0 24px; pointer-events: none; transition: opacity .4s; }
   #hint span { display: inline-block; background: rgba(11,16,32,.78); color: var(--fg); padding: 10px 18px; border-radius: 999px; font-size: .95rem; }
-  #mute { position: fixed; z-index: 15; top: max(16px, env(safe-area-inset-top)); right: max(16px, env(safe-area-inset-right));
-    padding: 10px 16px; font-size: .9rem; background: rgba(11,16,32,.78); color: var(--fg); }
+  #barra { position: fixed; z-index: 30; top: max(16px, env(safe-area-inset-top)); right: max(16px, env(safe-area-inset-right));
+    display: flex; gap: 8px; }
+  #barra button { padding: 10px 16px; font-size: .9rem; background: rgba(11,16,32,.78); color: var(--fg); }
   [hidden] { display: none !important; }
+  #full { position: fixed; z-index: 30; top: max(16px, env(safe-area-inset-top)); left: max(16px, env(safe-area-inset-left));
+    padding: 10px 16px; font-size: .9rem; background: rgba(11,16,32,.78); color: var(--fg); }
+  #vid { position: fixed; left: 0; top: 0; width: 2px; height: 2px; opacity: 0; pointer-events: none; z-index: -1; }
+
   .a-enter-vr, .a-enter-ar, .a-enter-vr-button, .a-enter-ar-button { display: none !important; }
   #err { color: #ffb4a8; }
 </style>
+<script>
+  // Estabilizador: el vídeo sigue al cuadro con suavidad e ignora los temblores pequeños.
+  AFRAME.registerComponent("estabilizar", {
+    schema: { objetivo: { type: "selector" } },
+    init() {
+      this.p = new THREE.Vector3(); this.q = new THREE.Quaternion(); this.s = new THREE.Vector3();
+      this.listo = false;
+    },
+    tick(t, dt) {
+      const o = this.data.objetivo.object3D, e = this.el.object3D;
+      if (!o.visible) return;
+      o.updateMatrixWorld(true);
+      o.matrixWorld.decompose(this.p, this.q, this.s);
+      if (!this.listo) { e.position.copy(this.p); e.quaternion.copy(this.q); e.scale.copy(this.s); this.listo = true; return; }
+      const tam = Math.max(this.s.x, 1e-6);
+      const dist = e.position.distanceTo(this.p) / tam;        // desplazamiento relativo al tamaño del cuadro
+      const ang = e.quaternion.angleTo(this.q);
+      // zona muerta para temblores; respuesta rápida si de verdad se mueve el móvil
+      let k = 0.10;
+      if (dist < 0.006 && ang < 0.012) k = 0.02;
+      else if (dist > 0.12 || ang > 0.25) k = 0.45;
+      const f = 1 - Math.pow(1 - k, Math.min(dt || 16, 50) / 16.7);
+      e.position.lerp(this.p, f); e.quaternion.slerp(this.q, f); e.scale.lerp(this.s, f);
+    },
+    reiniciar() { this.listo = false; }
+  });
+</script>
 </head>
 <body>
 
@@ -39,25 +71,27 @@
   <p id="err" hidden></p>
 </div>
 
-<button id="mute" type="button" hidden>Silenciar</button>
+<div id="barra" hidden><button id="mute" type="button">Silenciar</button><button id="salir" type="button">Salir</button></div>
+<button id="full" type="button" hidden>Pantalla completa</button>
+<!-- vídeo fuera de la escena: textura para la realidad aumentada y reproductor a pantalla completa -->
+<video id="vid" src="./video.mp4" preload="auto" playsinline webkit-playsinline crossorigin="anonymous"></video>
 <div id="hint" hidden><span>Apunta la cámara a la imagen del cuadro</span></div>
 
 <a-scene id="scene"
-  mindar-image="imageTargetSrc: ./objetivo.mind; autoStart: false; uiLoading: no; uiScanning: no; uiError: no; filterMinCF: 0.0001; filterBeta: 5; missTolerance: 8; warmupTolerance: 3; maxTrack: 1"
+  mindar-image="imageTargetSrc: ./objetivo.mind; autoStart: false; uiLoading: no; uiScanning: no; uiError: no; filterMinCF: 0.001; filterBeta: 1; missTolerance: 15; warmupTolerance: 3; maxTrack: 1"
   color-space="sRGB" renderer="colorManagement: true, physicallyCorrectLights"
   vr-mode-ui="enabled: false" device-orientation-permission-ui="enabled: false">
-  <a-assets>
-    <video id="vid" src="./video.mp4" preload="auto" playsinline webkit-playsinline crossorigin="anonymous"></video>
-  </a-assets>
   <a-camera position="0 0 0" look-controls="enabled: false"></a-camera>
-  <a-entity id="target" mindar-image-target="targetIndex: 0">
+  <a-entity id="target" mindar-image-target="targetIndex: 0"></a-entity>
+  <!-- el vídeo va en una entidad aparte que sigue al cuadro de forma estabilizada -->
+  <a-entity id="estable" estabilizar="objetivo: #target" visible="false">
     <a-video id="screen" src="#vid" position="0 0 0.002" width="1.01" height="0.568"></a-video>
   </a-entity>
 </a-scene>
 
 <script>
   const $ = (id) => document.getElementById(id);
-  const scene = $("scene"), vid = $("vid"), intro = $("intro"), hint = $("hint"), mute = $("mute");
+  const scene = $("scene"), vid = $("vid"), intro = $("intro"), hint = $("hint"), mute = $("mute"), barra = $("barra");
   window.__estado = { encontrado: false, perdido: 0 };
 
   $("start").addEventListener("click", async () => {
@@ -68,7 +102,7 @@
     } catch (e) { /* se reintenta al detectar la imagen */ }
     try {
       await scene.systems["mindar-image-system"].start();
-      intro.hidden = true; hint.hidden = false; mute.hidden = false;
+      intro.hidden = true; hint.hidden = false; barra.hidden = false; if (document.body.contains(full)) full.hidden = false; $("start").disabled = false;
     } catch (e) {
       $("err").hidden = false;
       $("err").textContent = "No se pudo abrir la cámara. Revisa el permiso del navegador y que la dirección empiece por https.";
@@ -76,17 +110,60 @@
     }
   });
 
-  const target = $("target");
+  const target = $("target"), estable = $("estable"), full = $("full");
+  let temporizador = null, completo = false;
+  const reproducir = () => { if (vid.ended) vid.currentTime = 0; vid.play().catch(() => { vid.muted = true; vid.play(); }); };
   target.addEventListener("targetFound", () => {
     window.__estado.encontrado = true;
+    clearTimeout(temporizador);
+    if (!estable.object3D.visible) estable.components.estabilizar.reiniciar();
+    estable.object3D.visible = true;
     hint.style.opacity = 0;
-    if (vid.ended) vid.currentTime = 0;
-    vid.play().catch(() => { vid.muted = true; vid.play(); });
+    reproducir();
   });
   target.addEventListener("targetLost", () => {
     window.__estado.perdido++;
-    vid.pause();
-    hint.style.opacity = 1;
+    clearTimeout(temporizador);
+    // margen de 2 s: si la cámara lo recupera enseguida, el vídeo no se interrumpe
+    temporizador = setTimeout(() => {
+      estable.object3D.visible = false;
+      vid.pause();
+      hint.style.opacity = 1;
+    }, 2000);
+  });
+  // Pantalla completa: oculta la barra del navegador; se sigue viendo la cámara con el cuadro y el vídeo encima
+  const raiz = document.documentElement;
+  const enPantallaCompleta = () => !!(document.fullscreenElement || document.webkitFullscreenElement);
+  const ponerModo = (on) => {
+    completo = on;
+    full.textContent = on ? "Salir de pantalla completa" : "Pantalla completa";
+    setTimeout(() => window.dispatchEvent(new Event("resize")), 300);   // reajusta cámara y escena al nuevo tamaño
+  };
+  const salirPantallaCompleta = () => {
+    try { if (enPantallaCompleta()) (document.exitFullscreen || document.webkitExitFullscreen).call(document); } catch (e) {}
+  };
+  full.addEventListener("click", () => {
+    if (enPantallaCompleta()) { salirPantallaCompleta(); return; }
+    const pedir = raiz.requestFullscreen || raiz.webkitRequestFullscreen;
+    if (pedir) Promise.resolve(pedir.call(raiz, { navigationUI: "hide" })).catch(() => {});
+  });
+  const alCambiar = () => ponerModo(enPantallaCompleta());
+  document.addEventListener("fullscreenchange", alCambiar);
+  document.addEventListener("webkitfullscreenchange", alCambiar);
+  // en iPhone no existe esta pantalla completa: el botón no se muestra
+  if (!(raiz.requestFullscreen || raiz.webkitRequestFullscreen)) full.remove();
+  
+  // Salir: apaga la cámara, para el vídeo y vuelve a la pantalla de inicio
+  $("salir").addEventListener("click", async () => {
+    clearTimeout(temporizador);
+    salirPantallaCompleta();
+    vid.pause(); vid.currentTime = 0;
+    estable.object3D.visible = false;
+    try { scene.systems["mindar-image-system"].stop(); } catch (e) {}
+    hint.hidden = true; barra.hidden = true; full.hidden = true;
+    intro.hidden = false;
+    // recarga limpia: deja la página lista para volver a empezar
+    setTimeout(() => location.reload(), 150);
   });
   mute.addEventListener("click", () => {
     vid.muted = !vid.muted;
